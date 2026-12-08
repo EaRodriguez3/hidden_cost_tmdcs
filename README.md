@@ -20,8 +20,14 @@ To extract diffusivities, we fit the extracted variances as MSD(t) = 2Dt. The fi
 
 Monte-carlo simulations are also performed by Marc Meléndez. For them we use the pure phases diffusion values and extract the potential landscape using bandgaps and lattice constants. 
 
-The code automatically grabs the metadata (.json) files that are generated along with the measurement.
+Usage:
+Download the datasets and unpack the data folder at the same level as utils.
+The code automatically grabs the metadata (.json) files that are generated along with each measurement.
+Run tmdcs_full.py (ready for interactive python) to get each panel from the related publication, figure 5.
 
-
-
+Requirements:
+numpy
+matplotlib
+scipy
+matplotlib-scalebar (https://pypi.org/project/matplotlib-scalebar/)
 
