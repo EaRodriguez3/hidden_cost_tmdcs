@@ -311,9 +311,20 @@ show(fig)
 
 #%%
 sims_folder = os.path.join(root, 'sims', 'new')
-SIM_FILES = {'low': 'diffusivities_a_0.206_0.176.dat', 'high': 'diffusivities_a_0.824_0.704.dat', 'mid': 'diffusivities_a_0.824_0.264.dat'}
+# shaded band between the smallest and largest (a_Se, a_S), dashed line the intermediate one
+SIM_FILES = {'low': 'diffusivities_a_0.515_0.440.new.dat', 'high': 'diffusivities_a_0.824_0.704.new.dat',
+             'mid': 'diffusivities_a_0.618_0.528.new.dat'}
 sim = {k: np.loadtxt(os.path.join(sims_folder, f)) for k, f in SIM_FILES.items()}      # x, D (nm2/ns)
 nm2ns_to_cm2s = 1e-5
+# errors of the simulated D: diffusivities.new.dat (a_Se, a_S, x, D cm2/s, error cm2/s). Its a labels are not those of
+# the per-run files, so every run takes the block whose D matches its own
+sim_tab = np.loadtxt(os.path.join(sims_folder, 'diffusivities.new.dat'))
+sim_err = {}
+for k, q in sim.items():
+    blocks = [sim_tab[sim_tab[:, 0] == a] for a in np.unique(sim_tab[:, 0])]
+    b = min(blocks, key = lambda b: np.abs(np.interp(q[:, 0], b[:, 2], b[:, 3]) - q[:, 1]*nm2ns_to_cm2s).max())
+    assert np.abs(np.interp(q[:, 0], b[:, 2], b[:, 3]) - q[:, 1]*nm2ns_to_cm2s).max() < 0.01, f'no errors found for {k}'
+    sim_err[k] = np.interp(q[:, 0], b[:, 2], b[:, 4])
 
 ratios = np.array([COMPOSITIONS[c] for c in results])
 diffusivities = np.array([averages[METHOD][c]['D'] for c in results])
@@ -326,9 +337,13 @@ plt.errorbar(ratios, diffusivities, yerr=diff_errors,
             fmt='o', color='black', ecolor='black', elinewidth=2, capsize=4,
             markersize=14, markerfacecolor='white', markeredgecolor='black', markeredgewidth=3,
             label='Data')
-plt.fill_between(sim['low'][:,0], sim['low'][:,1]*nm2ns_to_cm2s, sim['high'][:,1]*nm2ns_to_cm2s,
-                 where=(sim['high'][:,1] > sim['low'][:,1]), color='blue', alpha=0.3, interpolate=True)
+# band from the lowest run - its error to the highest run + its error
+band_lo = sim['low'][:,1]*nm2ns_to_cm2s - sim_err['low']
+band_hi = sim['high'][:,1]*nm2ns_to_cm2s + sim_err['high']
+plt.fill_between(sim['low'][:,0], band_lo, band_hi, where=(band_hi > band_lo), color='blue', alpha=0.3, interpolate=True)
 plt.plot(sim['mid'][:,0], sim['mid'][:,1]*nm2ns_to_cm2s, label='Simulation', color='blue', linestyle='--')
+plt.errorbar(sim['mid'][:,0], sim['mid'][:,1]*nm2ns_to_cm2s, yerr=sim_err['mid'], fmt='none', ecolor='blue',
+             elinewidth=1.2, capsize=3, alpha=0.7)
 plt.xlabel(r'x ', fontsize=20)
 plt.ylabel('Diffusivity ($cm^2$/s)', fontsize=20)
 plt.xticks([0, 0.25, 0.5, 0.75, 1.0], fontsize=20)
@@ -403,13 +418,13 @@ e = h*px_um
 for a, t, img in zip(ax, PANEL_IMG_T, imgs):
     a.imshow(img, cmap = 'gray',
             extent = (-e, e, -e, e))
-    a.text(0.05, 0.93, f'{closest(t):.1f} ns', transform = a.transAxes, va = 'top', fontsize = 10,
+    a.text(0.05, 0.93, f'{closest(t):.1f} ns', transform = a.transAxes, va = 'top', fontsize = 16,
            bbox = dict(boxstyle = 'round', fc = 'w', ec = 'gray'))
     a.set_xticks([])
     a.set_yticks([])
 ax[0].add_artist(ScaleBar(1, 'um', fixed_value = SCALE_BAR_UM, location = 'lower right', scale_loc = 'bottom',
                           color = 'k', box_color = 'w', box_alpha = SCALE_BAR_ALPHA, frameon = True, border_pad = 0,
-                          pad = 0.3, sep = 3, width_fraction = 0.015, font_properties = {'size': 10},
+                          pad = 0.3, sep = 3, width_fraction = 0.015, font_properties = {'size': 14},
                           scale_formatter = lambda v, u: f'{v:g} {u}'))   # axes in um
 fig.tight_layout()
 for ext in ('pdf', 'png'):
@@ -417,21 +432,26 @@ for ext in ('pdf', 'png'):
 show(fig)
 
 # b) azimuthal profiles, each normalised to its mean value around the centre
-fig, a = plt.subplots(figsize = (3.2, 3))
+fig, a = plt.subplots(figsize = (2.5, 3))
 for t, col in zip(PANEL_PROF_T, PANEL_COLORS):
     p = az['profiles'][np.argmin(np.abs(az['time'] - t))]
-    a.plot(az['r_profile_um'], p/p[az['r_profile_um'] <= PANEL_NORM_UM].mean(), color = col, label = f'{closest(t):.1f} ns')
+    a.plot(az['r_profile_um'], p/p[az['r_profile_um'] <= PANEL_NORM_UM].mean(),
+            color = col, label = f'{closest(t):.1f} ns')
 a.set_xlim(0, az['r_profile_um'].max())
-a.set_xlabel('Position (µm)')
-a.set_ylabel('Intensity (normalized)')
-a.legend(frameon = False, fontsize = 8)
+a.set_xlabel('Position (µm)', fontsize = 14)
+a.set_ylabel('Intensity (normalized)', fontdict={'fontsize': 14})
+a.legend(frameon = False, fontsize = 10)
+a.set_xticklabels([0.0, 1.0, 2.0], fontsize = 14)
+# set yticks only to 0, 0.5 and 1.0
+a.set_yticks([0.0, 0.5, 1.0])
+a.set_yticklabels(a.get_yticks(), fontsize = 14)
 fig.tight_layout()
 for ext in ('pdf', 'png'):
     fig.savefig(os.path.join(save_folder, f'panel_b_profiles.{ext}'), dpi = 300)
 show(fig)
 
 # c) MSD (method of the table, all the groups of the dataset) + the linear fit up to t_fit[1]
-fig, a = plt.subplots(figsize = (3.2, 3))
+fig, a = plt.subplots(figsize = (2.5, 3))
 fit = d['fits'][METHOD]
 for i, g in enumerate(d['groups']):
     if i in fit['var0']:
@@ -441,12 +461,69 @@ for i, g in enumerate(d['groups']):
 t = np.array(t_fit)
 a.plot(t, 2*fit['D']/10*t, 'r--')
 a.set_xlim(-0.1, PANEL_MSD_TMAX + 0.1)
-a.set_xlabel('Time (ns)')
-a.set_ylabel(r'MSD ($\mu m^2$)')
+a.set_xlabel('Time (ns)', fontsize = 14)
+a.set_ylabel(r'MSD ($\mu m^2$)', fontdict={'fontsize': 14})
 fig.tight_layout()
+a.set_xticks([0.0, 1.0, 2.0])
+a.set_xticklabels([0.0, 1.0, 2.0], fontsize = 14)
+a.set_yticks([0.0, 0.2, 0.4, 0.6])
+a.set_yticklabels(a.get_yticks(), fontsize = 14)
 for ext in ('pdf', 'png'):
     fig.savefig(os.path.join(save_folder, f'panel_c_msd.{ext}'), dpi = 300)
 show(fig)
 print(f"Panels: {PANEL_COMP}/{PANEL_FOLDER} (files {g_files}), {METHOD}: D = {fit['D']:.2f} +- {fit['D_err']:.2f} cm2/s")
+
+
+
+#%%
+''' panel d: simulated energy landscapes at three compositions (data/sims/new/landscape/landscape.x_<x>_*.dat,
+    columns x (nm), y (nm), E (eV), Fx, Fy on a regular grid, x running fastest). Saved as panel_d_landscape.pdf/.png '''
+landscape_folder = os.path.join(sims_folder, 'landscape')
+LAND_X = (0.1, 0.5, 0.9)
+LAND_FILE = 'landscape.x_{x:g}_a_0.824_0.704_r_3.5_sigma_25.dat'
+LAND_CROP_NM = 16.0             # nm, side of the square shown, centred on the simulated box
+LAND_CLIM = (0.0, 0.4)          # eV, the same colour scale for the three
+LAND_CMAP = 'cividis'
+LAND_SCALE_BAR_NM = 5.0
+
+
+def load_landscape(fname):
+    ''' -> x (nm), y (nm), E (ny, nx) in eV '''
+    try:
+        import pandas as pd            # ~10x faster than np.loadtxt for the 4e6 rows
+        a = pd.read_csv(fname, sep = r'\s+', header = None, usecols = [0, 1, 2]).to_numpy()
+    except ImportError:
+        a = np.loadtxt(fname, usecols = (0, 1, 2))
+    x, y = np.unique(a[:, 0]), np.unique(a[:, 1])
+    return x, y, a[:, 2].reshape(len(y), len(x))
+
+
+fig, ax = plt.subplots(1, len(LAND_X) + 1, figsize = (3*len(LAND_X) + 1.0, 3),
+                       gridspec_kw = dict(width_ratios = [1]*len(LAND_X) + [0.06], wspace = 0.06,
+                                          left = 0.01, right = 0.90, bottom = 0.02, top = 0.98))
+cax, ax = ax[-1], ax[:-1]
+for a, xc in zip(ax, LAND_X):
+    lx, ly, E = load_landscape(os.path.join(landscape_folder, LAND_FILE.format(x = xc)))
+    lx, ly = lx - lx.mean(), ly - ly.mean()
+    sx, sy = np.abs(lx) <= LAND_CROP_NM/2, np.abs(ly) <= LAND_CROP_NM/2
+    im = a.imshow(E[np.ix_(sy, sx)], cmap = LAND_CMAP, vmin = LAND_CLIM[0], vmax = LAND_CLIM[1], origin = 'lower',
+                  extent = (lx[sx][0], lx[sx][-1], ly[sy][0], ly[sy][-1]), interpolation = 'bilinear')
+    a.text(0.05, 0.95, f'x= {xc:g}', transform = a.transAxes, va = 'top', fontsize = 14, fontweight = 'bold',
+           bbox = dict(boxstyle = 'round', fc = 'w', ec = 'gray', alpha = 0.6))
+    a.set_xticks([])
+    a.set_yticks([])
+ax[0].add_artist(ScaleBar(1, 'nm', fixed_value = LAND_SCALE_BAR_NM, location = 'lower right', scale_loc = 'bottom',
+                          color = 'k', box_color = 'w', box_alpha = SCALE_BAR_ALPHA, frameon = True, border_pad = 0,
+                          pad = 0.3, sep = 3, width_fraction = 0.015, font_properties = {'size': 16},
+                          scale_formatter = lambda v, u: f'{v:g} {u}'))   # axes in nm
+fig.canvas.draw()                                             # apply the equal aspect before reading the positions
+p_img, p_cb = ax[-1].get_position(), cax.get_position()      # colorbar as tall as the (square) images
+cax.set_position([p_cb.x0, p_img.y0, p_cb.width, p_img.height])
+cb = fig.colorbar(im, cax = cax, ticks = np.linspace(*LAND_CLIM, 3))
+cb.set_label('Energy (eV)', fontsize = 16)
+cb.ax.tick_params(labelsize = 14)
+for ext in ('pdf', 'png'):
+    fig.savefig(os.path.join(save_folder, f'panel_d_landscape.{ext}'), dpi = 300)
+show(fig)
 
 # %%
