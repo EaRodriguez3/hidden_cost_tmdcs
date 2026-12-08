@@ -5,6 +5,13 @@ Related publication:
 To run download the datasets from:
 ""
 
+Requirements:
+
+numpy
+matplotlib
+scipy
+matplotlib-scalebar (https://pypi.org/project/matplotlib-scalebar/)
+
 --------------------------------------
 
 Explanation of the datasets
@@ -22,6 +29,8 @@ Monte-carlo simulations are also performed by Marc Meléndez. For them we use th
 
 The code automatically grabs the metadata (.json) files that are generated along with the measurement.
 
+Usage:
 
+To run, use the tmdcs_full.py file. 
 
 
