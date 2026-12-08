@@ -9,7 +9,7 @@ To run download the datasets from:
 
 Explanation of the datasets
 
-Transient scattering microscopy (TSM, or stroboSCAT) is performed on different compositions of bulk mixed chalcogenide TMDCs, MoS2xSe2(1-x). In short, a diffraction limited excitation spot creates photoexcited carriers, which in this case are dominated by excitons, and a probe tracks the change in refractive index after a certain pump-probe delay. Contrast arises from comparing the images with pump ON and pump OFF, thus a large number of images are acquired to improve SNR. For each composition a number of flakes were studied, to average out the effect of flake thickness in the results. 50000 images are taken for each dataset and for each flake many scans are performed to improve SNR, in total, between 250000 and 500000 images are acquired for each flake.
+Transient scattering microscopy (TSM, or stroboSCAT) is performed on different compositions of bulk mixed chalcogenide TMDCs, MoS2xSe2(1-x). In short, a diffraction limited excitation spot creates photoexcited carriers, which in this case are dominated by excitons, and a probe tracks the change in refractive index after a certain pump-probe delay. Contrast arises from comparing the images with pump ON and pump OFF, thus a large number of images are acquired to improve SNR. For each composition a number of flakes were studied, to average out the effect of flake thickness in the results. 8000 images are taken for each delay and for each flake many scans are performed to improve SNR, in total, between 500-800k images are acquired for each flake.
 
 
 Analysis pipeline
