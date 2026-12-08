@@ -479,8 +479,9 @@ print(f"Panels: {PANEL_COMP}/{PANEL_FOLDER} (files {g_files}), {METHOD}: D = {fi
 ''' panel d: simulated energy landscapes at three compositions (data/sims/new/landscape/landscape.x_<x>_*.dat,
     columns x (nm), y (nm), E (eV), Fx, Fy on a regular grid, x running fastest). Saved as panel_d_landscape.pdf/.png '''
 landscape_folder = os.path.join(sims_folder, 'landscape')
-LAND_X = (0.1, 0.5, 0.9)
-LAND_FILE = 'landscape.x_{x:g}_a_0.824_0.704_r_3.5_sigma_25.dat'
+LAND_X = (0.15, 0.5, 0.85)
+LAND_A = '0.618_0.528'          # a_Se_a_S (nm) of the run shown: the dashed curve of the D vs x figure
+LAND_FILE = 'landscape.x_{x:g}_a_{a}_r_3.5_sigma_25.new.dat'
 LAND_CROP_NM = 16.0             # nm, side of the square shown, centred on the simulated box
 LAND_CLIM = (0.0, 0.4)          # eV, the same colour scale for the three
 LAND_CMAP = 'cividis'
@@ -498,32 +499,72 @@ def load_landscape(fname):
     return x, y, a[:, 2].reshape(len(y), len(x))
 
 
-fig, ax = plt.subplots(1, len(LAND_X) + 1, figsize = (3*len(LAND_X) + 1.0, 3),
-                       gridspec_kw = dict(width_ratios = [1]*len(LAND_X) + [0.06], wspace = 0.06,
-                                          left = 0.01, right = 0.90, bottom = 0.02, top = 0.98))
-cax, ax = ax[-1], ax[:-1]
-for a, xc in zip(ax, LAND_X):
-    lx, ly, E = load_landscape(os.path.join(landscape_folder, LAND_FILE.format(x = xc)))
+def plot_landscapes(maps, labels, lx, ly, name):
+    ''' maps (ny, nx) in eV on the grid lx, ly (nm), one panel each, common colour scale, colorbar on the right.
+        Saved as save_folder/<name>.pdf/.png '''
     lx, ly = lx - lx.mean(), ly - ly.mean()
     sx, sy = np.abs(lx) <= LAND_CROP_NM/2, np.abs(ly) <= LAND_CROP_NM/2
-    im = a.imshow(E[np.ix_(sy, sx)], cmap = LAND_CMAP, vmin = LAND_CLIM[0], vmax = LAND_CLIM[1], origin = 'lower',
-                  extent = (lx[sx][0], lx[sx][-1], ly[sy][0], ly[sy][-1]), interpolation = 'bilinear')
-    a.text(0.05, 0.95, f'x= {xc:g}', transform = a.transAxes, va = 'top', fontsize = 14, fontweight = 'bold',
-           bbox = dict(boxstyle = 'round', fc = 'w', ec = 'gray', alpha = 0.6))
-    a.set_xticks([])
-    a.set_yticks([])
-ax[0].add_artist(ScaleBar(1, 'nm', fixed_value = LAND_SCALE_BAR_NM, location = 'lower right', scale_loc = 'bottom',
-                          color = 'k', box_color = 'w', box_alpha = SCALE_BAR_ALPHA, frameon = True, border_pad = 0,
-                          pad = 0.3, sep = 3, width_fraction = 0.015, font_properties = {'size': 16},
-                          scale_formatter = lambda v, u: f'{v:g} {u}'))   # axes in nm
-fig.canvas.draw()                                             # apply the equal aspect before reading the positions
-p_img, p_cb = ax[-1].get_position(), cax.get_position()      # colorbar as tall as the (square) images
-cax.set_position([p_cb.x0, p_img.y0, p_cb.width, p_img.height])
-cb = fig.colorbar(im, cax = cax, ticks = np.linspace(*LAND_CLIM, 3))
-cb.set_label('Energy (eV)', fontsize = 16)
-cb.ax.tick_params(labelsize = 14)
-for ext in ('pdf', 'png'):
-    fig.savefig(os.path.join(save_folder, f'panel_d_landscape.{ext}'), dpi = 300)
-show(fig)
+    fig, ax = plt.subplots(1, len(maps) + 1, figsize = (3*len(maps) + 1.0, 3),
+                           gridspec_kw = dict(width_ratios = [1]*len(maps) + [0.06], wspace = 0.06,
+                                              left = 0.01, right = 0.90, bottom = 0.02, top = 0.98))
+    cax, ax = ax[-1], ax[:-1]
+    for a, E, lab in zip(ax, maps, labels):
+        im = a.imshow(E[np.ix_(sy, sx)], cmap = LAND_CMAP, vmin = LAND_CLIM[0], vmax = LAND_CLIM[1], origin = 'lower',
+                      extent = (lx[sx][0], lx[sx][-1], ly[sy][0], ly[sy][-1]), interpolation = 'bilinear')
+        a.text(0.05, 0.95, lab, transform = a.transAxes, va = 'top', fontsize = 14, fontweight = 'bold',
+               bbox = dict(boxstyle = 'round', fc = 'w', ec = 'gray', alpha = 0.6))
+        a.set_xticks([])
+        a.set_yticks([])
+    ax[0].add_artist(ScaleBar(1, 'nm', fixed_value = LAND_SCALE_BAR_NM, location = 'lower right', scale_loc = 'bottom',
+                              color = 'k', box_color = 'w', box_alpha = SCALE_BAR_ALPHA, frameon = True, border_pad = 0,
+                              pad = 0.3, sep = 3, width_fraction = 0.015, font_properties = {'size': 16},
+                              scale_formatter = lambda v, u: f'{v:g} {u}'))   # axes in nm
+    fig.canvas.draw()                                             # apply the equal aspect before reading the positions
+    p_img, p_cb = ax[-1].get_position(), cax.get_position()      # colorbar as tall as the (square) images
+    cax.set_position([p_cb.x0, p_img.y0, p_cb.width, p_img.height])
+    cb = fig.colorbar(im, cax = cax, ticks = np.linspace(*LAND_CLIM, 3))
+    cb.set_label('Energy (eV)', fontsize = 16)
+    cb.ax.tick_params(labelsize = 14)
+    for ext in ('pdf', 'png'):
+        fig.savefig(os.path.join(save_folder, f'{name}.{ext}'), dpi = 300)
+    show(fig)
+
+
+land = [load_landscape(os.path.join(landscape_folder, LAND_FILE.format(x = xc, a = LAND_A))) for xc in LAND_X]
+plot_landscapes([E for _, _, E in land], [f'x= {xc:g}' for xc in LAND_X], *land[0][:2], 'panel_d_landscape')
+
+
+#%%
+''' the same landscapes blurred by a gaussian of standard deviation BLUR_SD (smoothed_landscape.x_<x>_a_<a>_sd_<sd>.dat,
+    E (eV) only, on the grid of the raw landscape of the same x and a). One figure per a: landscape_blur_x_<x>_a_<a> '''
+BLUR_X = 0.5
+BLUR_A = ('0.515_0.440', '0.618_0.528', '0.824_0.704')
+BLUR_SD = (0, 0.3, 1.0)                 # nm, 0 = raw
+
+
+def smoothed_file(x, a, sd):
+    ''' a and sd are written as 0.44 / 0.440, 1 / 1.0 depending on the file: compare them as numbers '''
+    a = tuple(float(v) for v in a.split('_'))
+    for f in glob.glob(os.path.join(glob.escape(landscape_folder), f'smoothed_landscape.x_{x:g}_a_*_sd_*.dat')):
+        fa, fsd = os.path.basename(f)[:-len('.dat')].split('_a_')[1].split('_sd_')
+        if tuple(float(v) for v in fa.split('_')) == a and float(fsd) == sd:
+            return f
+    raise FileNotFoundError(f'no smoothed landscape for x = {x:g}, a = {a}, sd = {sd:g}')
+
+
+def load_matrix(fname):
+    try:
+        import pandas as pd
+        return pd.read_csv(fname, sep = r'\s+', header = None).to_numpy()
+    except ImportError:
+        return np.loadtxt(fname)
+
+
+for a in BLUR_A:
+    lx, ly, _ = load_landscape(os.path.join(landscape_folder, LAND_FILE.format(x = BLUR_X, a = a)))
+    maps = [load_matrix(smoothed_file(BLUR_X, a, sd)) for sd in BLUR_SD]
+    assert all(m.shape == (len(ly), len(lx)) for m in maps), f'smoothed landscapes of {a} not on the raw grid'
+    plot_landscapes(maps, [f'σ= {sd:g} nm' if sd else 'raw' for sd in BLUR_SD], lx, ly, f'landscape_blur_x_{BLUR_X:g}_a_{a}')
+    print(f"a = {a}: std(V) = {', '.join(f'{m.std()*1e3:.1f}' for m in maps)} meV for sd = {BLUR_SD} nm")
 
 # %%
