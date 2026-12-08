@@ -36,7 +36,7 @@ COMPOSITIONS = {'pureSe': 0.0, '26_32': 23/66, '50_50': 0.5, '0_45': 45/66, 'pur
 DATASETS = {
     'pureSe': {'250425': 'all',
                '250624_2': 'all',
-               '260129': [1]
+               '260129': 'all',
                },       
     '26_32':  {'250714': 'all',
                '250716': 'all',        # files named MoSSe_mystery: check the composition
