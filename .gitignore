@@ -3,3 +3,6 @@
 # synthetic test outputs (tests/test_variance_methods_snr.ipynb): table + figure
 /data/synthetic_test/
 .ipynb_checkpoints/
+
+# working plans (kept locally, not in the repository)
+PLAN_*.md

@@ -27,22 +27,24 @@ To extract diffusivities, we fit the extracted variances as MSD(t) = 2Dt. The fi
 
 Monte-carlo simulations are also performed by Marc Meléndez. For them we use the pure phases diffusion values and extract the potential landscape using bandgaps and lattice constants. 
 
-<<<<<<< HEAD
-The code automatically grabs the metadata (.json) files that are generated along with the measurement.
-
-Usage:
-
-To run, use the tmdcs_full.py file. 
-=======
 Usage:
 Download the datasets and unpack the data folder at the same level as utils.
 The code automatically grabs the metadata (.json) files that are generated along with each measurement.
 Run tmdcs_full.py (ready for interactive python) to get each panel from the related publication, figure 5.
->>>>>>> 78a8081fd7d3bb0f43dceb9f8148a6aa8f19f9aa
 
-Requirements:
-numpy
-matplotlib
-scipy
-matplotlib-scalebar (https://pypi.org/project/matplotlib-scalebar/)
+
+--------------------------------------
+
+Synthetic tests of the variance methods (tests/)
+
+tests/synthetic_variances.py (# %% cells, interactive python) tests the three variance methods on synthetic data with a known variance. The scale (amplitude, pixel size, crop, noise level and its spatial correlation) is taken from the MoS2 dataset 261130. Two signals are simulated: pure diffusion of a heavy-tailed spot (excess kurtosis 3 -> 0.75 at 1.8 ns, D = 1 cm2/s) and a trap-limited case (Gaussian and diffusive until 1 ns, then slower spreading and a flattening profile). Every point is averaged over 20 noise realisations, and estimates that are invalid or further than 5 MADs from the median are removed. Model and sweeps: utils/utils_synthetic_variances.py. In these tests the Fourier method is get_fourier_cumulants (utils/strobe_eval_v3.py): a per-delay fit of ln I(k) up to k^4 (optional k^6).
+
+Outputs (data/synthetic_test/, not tracked): the chapter figure fig_variance_methods (a: synthetic images, b: variance vs delay, c: relative error vs SNR, d: Fourier bias with k^4 vs k^6, e: trap-limited case, Fourier vs the Hankel fit of Sheehan & Tisdale), the same panels as separate files, extra_* figures and the CSVs of every run. Set the RERUN flags in cell 1 to repeat the sweeps (~15 min on 20 cores).
+
+tests/compare_tisdale_toolkit.py compares our methods with the toolkit of Sheehan & Tisdale, "Analysis of Transient Microscopy Data in Reciprocal Space", arXiv:2610.23756 (https://github.com/tisdalelab/transient_microscopy_reciprocal_space_analysis_toolkit). Their toolkit takes 1D profiles, so it is applied to the azimuthal average of each 2D image. It must be importable (e.g. a .pth file pointing to its src/python folder); panel e also uses it.
+
+Extra requirements for the tests: pandas, joblib.
+
+
+--------------------------------------
 
