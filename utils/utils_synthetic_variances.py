@@ -1,10 +1,14 @@
 '''
-Synthetic test v2 of the three variance estimators (plan: tests/PLAN_synthetic_variances.md).
+Synthetic test v3 of the three variance estimators (plan: tests/PLAN_synthetic_variances_v3.md).
 
-image = signal + noise
-  signal: 2D generalised Gaussian A exp(-(r/alpha)^beta), constant peak A, var1d = var0 + 2Dt (D = 1 cm2/s),
-          1D excess kurtosis EK from 3 (0 ns) to 1 (1.8 ns): pointed, heavy tails. Scale (A, var0, pixel, crop,
-          centre) from the real MoS2 data 261130.
+image = signal + noise, constant peak A (the SNR is fixed for a run). Scale (A, pixel, crop, centre, noise) from the
+real MoS2 data 261130.
+  signal, scenario 'diffusion' (main): the pointed 0 ns spot (generalised Gaussian A exp(-(r/alpha)^beta), beta 0.85,
+          EK 3, var0 0.36 um^2) convolved with a Gaussian of variance 2Dt (true diffusion): var1d = var0 + 2Dt exactly,
+          kappa4 constant, EK = 3 (var0/var1d)^2.
+  signal, scenario 'trap': Gaussian, diffusive (D) until T_TRAP; then the spread slows (D_TRAP_FRAC x D) and the
+          profile flattens, EK linear from 0 to EK_TRAP_END at the last delay (phenomenological trap-limited
+          transport, generalised Gaussian with imposed var1d and EK).
   noise:  'gaussian'    uniform sigma, spatial autocorrelation of the real noise; level = peak SNR |A|/sigma
 
 Every (kind, level) has N_IMAGES independent noise realisations. The methods and the BIC are run on every image
@@ -31,7 +35,11 @@ CENTER_OFFSET = (0.1, -0.3)      # px from the image centre (real spot at (41.1,
 A_PEAK = -4.9e-4                 # peak contrast, real value at 0 ns, constant at every delay
 VAR0 = (10*0.06)**2              # um^2: sigma_1D = 10 px = 0.6 um at 0 ns (real: ~0.03 um^2, 3 px)
 D_CM2S = 1.0                     # cm^2/s -> var1d = VAR0 + 2 D t, D = 0.1 um^2/ns
-EK_START, EK_END = 3.0, 1.0      # 1D excess kurtosis at the first / last delay (linear in t)
+BETA0 = 0.85                     # 'diffusion': shape of the 0 ns spot (1D excess kurtosis 3)
+T_TRAP = 1.0                     # ns, 'trap': diffusive Gaussian until T_TRAP ...
+D_TRAP_FRAC = 0.25               # ... then var1d grows with D_TRAP_FRAC x D ...
+EK_TRAP_END = -0.6               # ... and EK falls linearly from 0 to EK_TRAP_END at the last delay
+SCENARIOS = ('diffusion', 'trap')
 TIMES = np.array([0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.2, 1.4, 1.6, 1.8])   # ns, real grid
 SIGMA_REAL = 8.9e-5              # noise std of the real data (same at every delay and pixel)
 # normalised noise autocorrelation of the real data, rho(dy, dx), |dy|, |dx| <= 2 (noise_autocorr, all delays)
@@ -72,11 +80,21 @@ def gen_gauss(r_um, var1d, beta):
     return np.exp(-(r_um/alpha_from_var1d(var1d, beta))**beta)
 
 
-def truth(t, d_cm2s = D_CM2S):
-    '''(var1d, ek1d, beta) of the signal at delay t (ns) for diffusivity d_cm2s.'''
+def truth(t, d_cm2s = D_CM2S, scenario = 'diffusion'):
+    '''(var1d, ek1d, beta) of the signal at delay t (ns) for diffusivity d_cm2s. 'diffusion': exact moments of the
+    convolved spot (beta = the generalised Gaussian with the same EK, for reference only: the profile is not one).
+    'trap': the imposed values.'''
     t = np.asarray(t, float)
-    var1d = VAR0 + 2*(d_cm2s/10)*t
-    ek = EK_START + (EK_END - EK_START)*(t - TIMES[0])/(TIMES[-1] - TIMES[0])
+    d_um = d_cm2s/10
+    if scenario == 'diffusion':
+        var1d = VAR0 + 2*d_um*t
+        ek = ek_of_beta(BETA0)*(VAR0/var1d)**2
+    elif scenario == 'trap':
+        late = np.clip(t - T_TRAP, 0, None)
+        var1d = VAR0 + 2*d_um*np.minimum(t, T_TRAP) + 2*D_TRAP_FRAC*d_um*late
+        ek = EK_TRAP_END*late/(TIMES[-1] - T_TRAP)
+    else:
+        raise ValueError(scenario)
     beta = np.vectorize(beta_of_ek)(ek)
     return var1d, ek, beta
 
@@ -96,8 +114,30 @@ def r_grid(center = None, size = SIZE):
     return np.hypot(yy - cy, xx - cx)*PX_UM
 
 
-def make_signal(t, d_cm2s = D_CM2S, size = SIZE):
-    var1d, _, beta = truth(t, d_cm2s)
+_DIFFUSION_CACHE = {}
+
+
+def diffusion_frames(d_cm2s = D_CM2S, size = SIZE):
+    '''{t: frame} of the 'diffusion' scenario: the 0 ns spot convolved (FFT, circular; the frame is large enough
+    that the wrap-around is < 1e-5 of the peak) with a Gaussian of per-axis variance 2Dt, rescaled to peak A.'''
+    key = (float(d_cm2s), int(size))
+    if key not in _DIFFUSION_CACHE:
+        img0 = gen_gauss(r_grid(size = size), VAR0, BETA0)
+        k = 2*np.pi*np.fft.fftfreq(size, d = PX_UM)
+        K2 = k[:, None]**2 + k[None, :]**2
+        F0 = np.fft.fft2(img0)
+        frames = {}
+        for t in TIMES:
+            f = np.real(np.fft.ifft2(F0*np.exp(-K2*(d_cm2s/10)*t)))      # exp(-k^2 var_added / 2), var_added = 2Dt
+            frames[float(t)] = A_PEAK*f/f.max()
+        _DIFFUSION_CACHE[key] = frames
+    return _DIFFUSION_CACHE[key]
+
+
+def make_signal(t, d_cm2s = D_CM2S, size = SIZE, scenario = 'diffusion'):
+    if scenario == 'diffusion':
+        return diffusion_frames(d_cm2s, size)[float(t)].copy()
+    var1d, _, beta = truth(t, d_cm2s, scenario)
     return A_PEAK*gen_gauss(r_grid(size = size), var1d, beta)
 
 
@@ -130,7 +170,7 @@ def sigma_of_snr(snr):
     return abs(A_PEAK)/snr
 
 
-def make_dataset(kind, level, seed, d_cm2s = D_CM2S):
+def make_dataset(kind, level, seed, d_cm2s = D_CM2S, scenario = 'diffusion'):
     '''One noisy dataset {t: image} + the true noise std. kind 'gaussian' (the only one): level = peak SNR.
     The frame is frame_size(d_cm2s) px (SIZE for the default D).'''
     rng = np.random.default_rng(seed)
@@ -141,7 +181,7 @@ def make_dataset(kind, level, seed, d_cm2s = D_CM2S):
     H = H_REAL if size == SIZE else filter_from_kernel(NOISE_KERNEL_REAL, (size, size))
     merged = {}
     for t in TIMES:
-        img = make_signal(t, d_cm2s, size) + gaussian_noise(sigma, rng, H)
+        img = make_signal(t, d_cm2s, size, scenario) + gaussian_noise(sigma, rng, H)
         merged[float(t)] = img
     return merged, sigma
 
@@ -175,7 +215,8 @@ def azimuthal_variance(merged, px_um, center, sign, r_window_px, r_bg_px):
     return np.array(v)
 
 
-def run_methods(merged, var_maps, kernel, n_mc_fourier = 50):
+def run_methods(merged, var_maps, kernel, n_mc_fourier = 50, k6 = False):
+    '''Variance of the three methods (+ 'Fourier k6' with k6 = True: the Fourier fit with a k^6 term).'''
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         mom = get_moments(merged, var_maps, PX_UM, noise_kernel = kernel, plot = False)
@@ -185,7 +226,28 @@ def run_methods(merged, var_maps, kernel, n_mc_fourier = 50):
         az = azimuthal_variance(merged, PX_UM, center, mom['sign'], 0.75*h, 0.85*h)
         cum = get_fourier_cumulants(merged, var_maps, PX_UM, center = center, noise_kernel = kernel,
                                     n_mc = n_mc_fourier, plot = False)
-    return {'2D moments': mom['var1d'], 'azimuthal': az, 'Fourier': cum['var1d']}, center
+        est = {'2D moments': mom['var1d'], 'azimuthal': az, 'Fourier': cum['var1d']}
+        if k6:
+            est['Fourier k6'] = get_fourier_cumulants(merged, var_maps, PX_UM, center = center, noise_kernel = kernel,
+                                                      n_mc = n_mc_fourier, fit_k6 = True, plot = False)['var1d']
+    return est, center
+
+
+def spatial_modes(merged, center, k_values, sign = -1, r_window_frac = 0.95, r_bg_frac = 0.85):
+    '''Normalised spatial modes of Sheehan & Tisdale (Eq. 16): N(k, t) = [I(k,t)/I(0,t)] / [I(k,t0)/I(0,t0)], with
+    I(k) the same Hankel sum as the Fourier method (baseline-corrected, about `center`). Returns (n_t, n_k).'''
+    from scipy.special import j0
+    keys = sorted(merged)
+    H, W = merged[keys[0]].shape
+    cy, cx = center
+    h = min(cy, cx, H - 1 - cy, W - 1 - cx)
+    yy, xx = np.indices((H, W))
+    r_px = np.hypot(yy - cy, xx - cx).ravel()
+    win, bg = r_px <= r_window_frac*h, r_px >= r_bg_frac*h
+    J = j0(np.outer(np.r_[0.0, k_values], r_px[win]*PX_UM))
+    F = np.array([J @ ((sign*merged[k].ravel())[win] - (sign*merged[k].ravel())[bg].mean()) for k in keys])
+    R = F[:, 1:]/F[:, :1]
+    return R/R[:1]
 
 
 # ---------------------------------------------------------------- BIC (from the v1 notebook)
@@ -243,25 +305,28 @@ def bic_table(merged, var_maps, H, estimates, var1d_true, center_px):
 
 # ---------------------------------------------------------------- sweep
 
-def one_run(kind, level, image, seed, d_cm2s = D_CM2S):
-    '''One noise realisation: variance of every method at every delay + dBIC per delay (long-format rows).'''
-    merged, sigma = make_dataset(kind, level, seed, d_cm2s)
+def one_run(kind, level, image, seed, d_cm2s = D_CM2S, scenario = 'diffusion', bic = True, k6 = False):
+    '''One noise realisation: variance of every method at every delay + dBIC per delay (long-format rows).
+    bic = False: no BIC (NaN). k6 = True: also the 'Fourier k6' estimate (its dBIC is not computed).'''
+    merged, sigma = make_dataset(kind, level, seed, d_cm2s, scenario)
     var_maps, kernel = estimate_noise(merged)
-    H = filter_from_kernel(kernel, merged[TIMES[0]].shape)
-    est, center = run_methods(merged, var_maps, kernel)
-    v_true, ek_true, _ = truth(TIMES, d_cm2s)
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore')
-        bics = bic_table(merged, var_maps, H, est, v_true, center)
-    snr = level
+    est, center = run_methods(merged, var_maps, kernel, k6 = k6)
+    v_true, ek_true, _ = truth(TIMES, d_cm2s, scenario)
+    bics = {}
+    if bic:
+        H = filter_from_kernel(kernel, merged[TIMES[0]].shape)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            bics = bic_table(merged, var_maps, H, {m: est[m] for m in METHODS}, v_true, center)
+    nan = {'bic': np.full(len(TIMES), np.nan), 'dbic': np.full(len(TIMES), np.nan)}
     rows = []
     for i, t in enumerate(TIMES):
-        for m in METHODS + ['truth']:
-            b = bics[m]
+        for m in METHODS + (['Fourier k6'] if k6 else []) + ['truth']:
+            b = bics.get(m, nan)
             v = est[m][i] if m in est else v_true[i]
-            rows.append({'kind': kind, 'level': level, 'snr': snr, 'D': d_cm2s, 'image': image, 'seed': seed, 'time': t,
-                         'method': m, 'var1d_true': v_true[i], 'ek1d_true': ek_true[i], 'var1d': v,
-                         'dBIC': b['dbic'][i], 'BIC': b['bic'][i]})
+            rows.append({'scenario': scenario, 'kind': kind, 'level': level, 'snr': level, 'D': d_cm2s, 'image': image,
+                         'seed': seed, 'time': t, 'method': m, 'var1d_true': v_true[i], 'ek1d_true': ek_true[i],
+                         'var1d': v, 'dBIC': b['dbic'][i], 'BIC': b['bic'][i]})
     return rows
 
 
@@ -276,7 +341,7 @@ def add_columns(runs):
     fail = not kept or |rel_err| > REL_TOL.'''
     runs = runs.copy()
     runs['valid'] = np.isfinite(runs['var1d']) & (runs['var1d'] > 0)
-    keys = [c for c in ('kind', 'level', 'D', 'time', 'method') if c in runs]
+    keys = [c for c in ('scenario', 'kind', 'level', 'D', 'time', 'method') if c in runs]
     v = runs['var1d'].where(runs['valid'])
     med = v.groupby([runs[c] for c in keys]).transform('median')
     mad = (v - med).abs().groupby([runs[c] for c in keys]).transform('median')
@@ -302,13 +367,21 @@ def _run_jobs(jobs, n_jobs):
     return add_columns(pd.DataFrame([r for rows in out for r in rows]))
 
 
-def run_sweep(noise, n_images, n_jobs = 1):
-    '''noise = {kind: [levels]}; returns the long DataFrame of every (kind, level, image, delay, method).'''
+def run_sweep(noise, n_images, n_jobs = 1, k6 = True):
+    '''Pure diffusion. noise = {kind: [levels]}; returns the long DataFrame of every (kind, level, image, delay,
+    method), with BIC, and the 'Fourier k6' estimate when k6.'''
     jobs = []
     for ki, (kind, levels) in enumerate(noise.items()):
         for li, level in enumerate(levels):
             for i in range(n_images):
-                jobs.append((kind, level, i, 10000*(ki + 1) + 100*li + i))
+                jobs.append((kind, level, i, 10000*(ki + 1) + 100*li + i, D_CM2S, 'diffusion', True, k6))
+    return _run_jobs(jobs, n_jobs)
+
+
+def run_trap_sweep(levels, n_images, n_jobs = 1):
+    '''Trap-limited scenario, Gaussian noise at every peak SNR in levels, no BIC (seeds 200000 + 100 li + image).'''
+    jobs = [('gaussian', level, i, 200000 + 100*li + i, D_CM2S, 'trap', False, False)
+            for li, level in enumerate(levels) for i in range(n_images)]
     return _run_jobs(jobs, n_jobs)
 
 
@@ -381,6 +454,68 @@ def summarise(runs):
                      'dBIC_se': d.std(ddof = 1)/np.sqrt(d.size) if d.size > 1 else np.nan,
                      'fail': g['fail'].mean()})
     return pd.DataFrame(rows)
+
+
+# ---------------------------------------------------------------- Sheehan & Tisdale toolkit (Hankel fit)
+
+def mirrored_profiles(merged, center, sign, times = TIMES):
+    """Azimuthal average of every image about `center` (baseline = mean beyond 0.85 h, as the methods here),
+    interpolated to integer radii and mirrored to +-r: (rawdata [Nx x Nt], x in nm), positive signal. This is the 1D
+    input their toolkit takes (it has no 2D mode); their paper (Sec. 2.3) uses azimuthal averaging for 2D data."""
+    H = merged[float(times[0])].shape[0]
+    cy, cx = center
+    h = min(cy, cx, H - 1 - cy, H - 1 - cx)
+    yy, xx = np.indices((H, H))
+    bg = np.hypot(yy - cy, xx - cx) >= 0.85*h
+    R = int(np.floor(0.95*h))
+    ri = np.arange(R + 1)
+    cols = []
+    for t in times:
+        img = sign*(merged[float(t)] - merged[float(t)][bg].mean())
+        r, p, _ = radial_profile(img, center, r_max_px = R + 1)
+        pi = np.interp(ri, r, p)
+        cols.append(np.concatenate([pi[:0:-1], pi]))
+    return np.array(cols).T, np.arange(-R, R + 1)*PX_UM*1e3
+
+
+def tisdale_hankel_dvar(merged, center, sign, times = TIMES):
+    """Their Hankel fit (analysis_loop, geometry 'cylindrical', github.com/tisdalelab/
+    transient_microscopy_reciprocal_space_analysis_toolkit; must be importable) on the mirrored azimuthal profiles:
+    change of the per-axis variance since the first delay, um^2 (NaN if the toolkit fails)."""
+    import contextlib
+    import io
+    import tempfile
+    from analysis_loop import analysis_loop
+    raw, x_nm = mirrored_profiles(merged, center, sign, times)
+    times = np.asarray(times, float)
+    with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()), \
+            contextlib.redirect_stderr(io.StringIO()):
+        try:
+            _, _, msds = analysis_loop(raw, x_nm, times, times[-1] + 0.05, outfilepath = tmp,
+                                       geometry = 'cylindrical', background_subtract = False, profile_center = 0)
+            return msds[6]/1e6
+        except Exception:                                   # noqa: BLE001, their noise-cutoff loop can overrun
+            return np.full(len(times), np.nan)
+
+
+def _one_trap_tisdale(level, image, seed):
+    from utils.strobe_eval_v3 import contrast_center
+    merged, _ = make_dataset('gaussian', level, seed, D_CM2S, 'trap')
+    center, sign = contrast_center(np.mean([merged[t] for t in sorted(merged)], 0))
+    dv = tisdale_hankel_dvar(merged, center, sign)
+    return [{'level': level, 'image': image, 'seed': seed, 'time': t, 'dvar_hankel': dv[i]} for i, t in enumerate(TIMES)]
+
+
+def run_trap_tisdale(level, n_images, n_jobs = 1):
+    """Their Hankel fit on the trap-sweep datasets at one SNR (same seeds as run_trap_sweep)."""
+    li = list(TRAP_LEVELS).index(level)
+    jobs = [(level, i, 200000 + 100*li + i) for i in range(n_images)]
+    from joblib import Parallel, delayed
+    out = Parallel(n_jobs = n_jobs)(delayed(_one_trap_tisdale)(*j) for j in jobs)
+    return pd.DataFrame([r for rows in out for r in rows])
+
+
+TRAP_LEVELS = (30, 20, 14, 10, 7.5, 5.5, 4, 3, 2)          # = the noise levels of the sweeps (seed index)
 
 
 # ---------------------------------------------------------------- real data

@@ -1,5 +1,8 @@
 # Plan: synthetic variance test v2 (real-like signal + swappable noise, 20 images per point)
 
+> **Superseded by `PLAN_synthetic_variances_v3.md`** (pure-diffusion signal + trap-limited scenario). This file
+> documents v2 (imposed shape, EK 3 → 1) and the real-data measurements, which v3 still uses.
+
 Goal: replace the notebook test (`tests/test_variance_methods_snr.ipynb`) with an interactive Python file whose
 signal looks like real stroboSCAT data. The noise is the only thing that changes between tests. Every point (method,
 delay, noise level) is the average of 20 independent noisy images.

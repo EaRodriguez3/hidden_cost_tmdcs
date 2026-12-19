@@ -341,7 +341,7 @@ def _noise_draws(n_mc, shape, var_map, kernel, rng, win):
     return (unit*np.sqrt(var_map)).reshape(n_mc, -1)[:, win]
 
 def get_fourier_cumulants(merged, var_maps, px_um, center = None, r_window_px = None, r_bg_px = None,
-                          rel_threshold = 0.2, n_k = 15, fit_kurtosis = True, smooth_sigma_px = 0.0,
+                          rel_threshold = 0.2, n_k = 15, fit_kurtosis = True, fit_k6 = False, smooth_sigma_px = 0.0,
                           noise_kernel = None, n_mc = 300, seed = 0, plot = True):
     '''
     Variance and excess kurtosis from the small-k expansion of the Fourier transform of the
@@ -358,6 +358,8 @@ def get_fourier_cumulants(merged, var_maps, px_um, center = None, r_window_px = 
 
     k range per delay: from 0 to the k where I(k)/I(0) drops to rel_threshold (same relative range
     for every delay, so any residual bias from higher cumulants is the same fraction at every delay).
+    fit_k6 = True adds a k^6 term (with fit_kurtosis): removes most of the truncation bias of heavy-tailed
+    profiles, at the cost of ~2x more noise on the variance (synthetic test v3).
     fit_kurtosis = False fits only the k^2 term (less noise on the variance, but biased if the
     population is not Gaussian) -> use only to compare.
 
@@ -398,7 +400,8 @@ def get_fourier_cumulants(merged, var_maps, px_um, center = None, r_window_px = 
         return I[win] - I[bg].mean()
 
     def fit_one(k, y, w):
-        A = np.vstack([np.ones_like(k), k**2] + ([k**4] if fit_kurtosis else [])).T
+        A = np.vstack([np.ones_like(k), k**2] + ([k**4] if fit_kurtosis else [])
+                      + ([k**6] if fit_kurtosis and fit_k6 else [])).T
         c = np.linalg.lstsq(A*w[:, None], y*w, rcond = None)[0]
         var = -2*c[1] - sf2
         k4 = 24*c[2] if fit_kurtosis else 0.0
@@ -428,7 +431,7 @@ def get_fourier_cumulants(merged, var_maps, px_um, center = None, r_window_px = 
         vmc, emc = [], []
         for Fi in Fmc:
             okm = Fi > 0
-            if okm.sum() < (4 if fit_kurtosis else 3):
+            if okm.sum() < (3 + fit_kurtosis + (fit_kurtosis and fit_k6)):
                 continue
             vi, ki = fit_one(k[okm], np.log(Fi[okm]), Fi[okm]/F_err[okm])
             vmc.append(vi)

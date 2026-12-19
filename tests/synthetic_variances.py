@@ -1,16 +1,25 @@
 # %% 1. Imports, settings, sweep
 '''
-Synthetic test v2 of the three variance estimators (Fourier, azimuthal, 2D moments).
-Plan and choices: tests/PLAN_synthetic_variances.md. Model: utils/utils_synthetic_variances.py.
+Synthetic test v3 of the three variance estimators (Fourier, azimuthal, 2D moments).
+Plan and choices: tests/PLAN_synthetic_variances_v3.md. Model: utils/utils_synthetic_variances.py.
+Main signal: pure diffusion of a pointed spot (EK 3 -> 0.75); second signal: trap-limited transport (cells 12-13).
 
   1  settings + sweeps (or load the saved runs)
   2  real vs synthetic images                  -> a_synthetic_image
   3  variance vs delay (fixed SNR)             -> b_variance_vs_time
   4  |relative error| (%) vs SNR               -> c_err_methods            (+ extra_ signed relative error)
-  5  dBIC vs SNR (fixed delay)                 -> d_bic_snr                (+ extra_ dBIC vs delay)
-  6  |relative error| (%) vs D (fixed SNR)     -> e_err_D                  (+ extra_ dBIC vs D)
+  5  dBIC vs SNR / delay                       -> extra_dbic_snr, extra_dbic_vs_delay   (not judged against
+                                                  the truth here: the BIC model family misses the diffused shape)
+  6  |relative error| (%) vs D (fixed SNR)     -> extra_err_D              (+ extra_ dBIC vs D)
   7  failed delays %, accuracy based           -> extra_fail_vs_level
   8  Fourier only: D_fit / D on D x SNR       -> extra_fourier_D_map
+ 10  Fourier fit at one delay                  -> extra_fourier_fit
+ 11  Fourier bias, k^4 vs k^6, vs SNR          -> d_fourier_bias
+ 12  Fourier sigma^2 vs true                   -> f_sigma_fit_vs_true
+ 13  trap-limited transport: Fourier k^4 vs the Sheehan & Tisdale Hankel fit -> e_trap_variance
+                                               (+ extra_trap_variance_vs_time, extra_trap_err_methods,
+                                                  extra_trap_spatial_modes)
+ 14  chapter figure a-e                        -> fig_variance_methods
 
 Every point = N_IMAGES independent noise realisations: each method's variance (and its dBIC) is computed on
 every image. Invalid estimates (variance <= 0) and outliers (further than N_MAD = 5 MADs from the median of the
@@ -39,14 +48,18 @@ from utils.utils_synthetic_variances import METHODS, LABEL, SHORT, STYLE, TIMES,
 
 OUT_DIR = os.path.join(ROOT, 'data', 'synthetic_test')
 os.makedirs(OUT_DIR, exist_ok = True)
-RUNS_CSV = os.path.join(OUT_DIR, 'v2_runs.csv')
-SUMMARY_CSV = os.path.join(OUT_DIR, 'v2_summary.csv')
-RUNS_D_CSV = os.path.join(OUT_DIR, 'v2_runs_D.csv')
-RUNS_MAP_CSV = os.path.join(OUT_DIR, 'v2_runs_fourier_D_SNR.csv')
+RUNS_CSV = os.path.join(OUT_DIR, 'v3_runs.csv')
+SUMMARY_CSV = os.path.join(OUT_DIR, 'v3_summary.csv')
+RUNS_D_CSV = os.path.join(OUT_DIR, 'v3_runs_D.csv')
+RUNS_MAP_CSV = os.path.join(OUT_DIR, 'v3_runs_fourier_D_SNR.csv')
+RUNS_TRAP_CSV = os.path.join(OUT_DIR, 'v3_runs_trap.csv')
+TRAP_TISDALE_CSV = os.path.join(OUT_DIR, 'v3_trap_tisdale.csv')
 
 RERUN = False                    # True: run the noise sweep again even if v2_runs.csv exists
 RERUN_D = False                  # True: run the D sweep again even if v2_runs_D.csv exists
 RERUN_MAP = False                # True: run the Fourier D x SNR sweep again even if its csv exists
+RERUN_TRAP = False               # True: run the trap-limited sweep again even if its csv exists
+RERUN_TISDALE = False            # True: run the Sheehan & Tisdale Hankel fit on the trap data again
 N_IMAGES = 20                    # noise realisations per (kind, level)
 NOISE = {'gaussian': [30, 20, 14, 10, 7.5, 5.5, 4, 3, 2]}     # peak SNR = |A| / sigma
 T_FIXED = 1.0                    # ns, delay of the dBIC vs SNR and vs D plots
@@ -232,8 +245,9 @@ show(fig)
 
 
 # %% 3. Methods vs delay at fixed noise: variance (mean +- s.e. over the images) + true
-def plot_variance_vs_delay(kind, level, ax = None):
-    s = summary[(summary['kind'] == kind) & np.isclose(summary['level'], level)]
+def plot_variance_vs_delay(kind, level, ax = None, data = None):
+    data = summary if data is None else data
+    s = data[(data['kind'] == kind) & np.isclose(data['level'], level)]
     fig, ax, own = new_axes(ax)
     for j, m in enumerate(METHODS):
         g = s[s['method'] == m].sort_values('time')
@@ -283,25 +297,27 @@ def pct_log_axis(ax, data_frac):
     ax.set_ylabel(ERR_LABEL)
 
 
-def plot_abs_error_vs_level(kind, ax = None):
+def plot_abs_error_vs_level(kind, ax = None, data = None):
+    data = runs if data is None else data
     fig, ax, own = new_axes(ax)
-    for j, (m, (x, mean, se)) in enumerate(abs_rel_error(runs[runs['kind'] == kind], 'level').items()):
+    for j, (m, (x, mean, se)) in enumerate(abs_rel_error(data[data['kind'] == kind], 'level').items()):
         plot_series(ax, offset(x, j, kind), mean, se, m)
     level_axis(ax, kind)
     pct_log_axis(ax, 0.86)                                 # top left for the insets
     ax.tick_params(which = 'both', direction = 'in', top = True, right = True)
     ax.tick_params(which = 'major', length = 3.5)
     ax.tick_params(which = 'minor', length = 2)
-    removed_insets(ax, kind, SNR_FIXED)
+    removed_insets(ax, kind, SNR_FIXED, data)
     if own:
         fig.tight_layout(pad = 0.3)
     return fig
 
 
-def removed_insets(ax, kind, level):
+def removed_insets(ax, kind, level, data = None):
     '''Two small bar insets, top left, at one noise level: number of invalid fits (variance <= 0) and % of the
     valid fits dropped as outliers, out of N_IMAGES x len(TIMES) estimates per method.'''
-    r = runs[(runs['kind'] == kind) & np.isclose(runs['level'], level) & runs['method'].isin(METHODS)]
+    data = runs if data is None else data
+    r = data[(data['kind'] == kind) & np.isclose(data['level'], level) & data['method'].isin(METHODS)]
     n_invalid = (~r['valid']).groupby(r['method']).sum()
     pct_drop = 100*r['dropped'].groupby(r['method']).sum()/r['valid'].groupby(r['method']).sum()
     fs = C_IN - 1.5
@@ -347,7 +363,7 @@ save(fig, 'extra_rel_error_vs_level')
 show(fig)
 
 
-# %% 5. dBIC vs SNR (fixed delay, panel d) and vs delay (fixed noise, extra): mean +- s.e. over the valid images
+# %% 5. dBIC vs SNR (fixed delay) and vs delay (fixed noise), extras only: mean +- s.e. over the valid images
 def dbic_axis(ax):
     ax.set_yscale('symlog', linthresh = 1, linscale = 0.6)
     # -1 .. DBIC_TOP fills the bottom 1 - HEAD of the axes: 2 x 0.6 (linear part, -1..1) + log10(top) units.
@@ -386,14 +402,14 @@ def plot_dbic_vs_level(kind, t, ax = None):
 
 
 fig = plot_dbic_vs_level('gaussian', T_FIXED)
-save(fig, 'd_bic_snr')
+save(fig, 'extra_dbic_snr')
 show(fig)
 fig = plot_dbic_vs_delay('gaussian', SNR_FIXED)
 save(fig, 'extra_dbic_vs_delay')
 show(fig)
 
 
-# %% 6. Error vs D at fixed SNR, all delays (panel e); dBIC vs D at fixed delay (extra)
+# %% 6. Error vs D at fixed SNR, all delays; dBIC vs D at fixed delay (extras)
 def plot_error_vs_d(ax = None):
     fig, ax, own = new_axes(ax)
     for j, (m, (x, mean, se)) in enumerate(abs_rel_error(runs_d, 'D').items()):
@@ -409,7 +425,7 @@ def plot_error_vs_d(ax = None):
 
 
 fig = plot_error_vs_d()
-save(fig, 'e_err_D')
+save(fig, 'extra_err_D')
 show(fig)
 
 
@@ -503,7 +519,250 @@ fig = plot_fourier_d_map()
 save(fig, 'extra_fourier_D_map')
 show(fig)
 
-# %% 9. Chapter figure: panels a-e in one 8 x 5 in figure (same drawing code as the standalone panels)
+# %% 10. Fourier method explained: ln I(k) vs k^2 at one delay, and how sigma^2 comes out of the fit
+T_FIT = 1.0                      # ns, delay shown
+
+
+def plot_fourier_fit(t = T_FIT, snr = SNR_FIXED, image = 0, ax = None):
+    '''One image of the sweep (same seed as image `image` at this SNR): angle-averaged transform ln[I(k)/I(0)]
+    vs k^2, the fit ln N - var k^2/2 + kappa4 k^4/24 used by the method, and its Gaussian part (slope -var/2).'''
+    seed = 10000 + 100*NOISE['gaussian'].index(snr) + image
+    merged, _ = usv.make_dataset('gaussian', snr, seed)
+    var_maps, kernel = usv.estimate_noise(merged)
+    _, center = usv.run_methods(merged, var_maps, kernel)
+    cum = usv.get_fourier_cumulants(merged, var_maps, usv.PX_UM, center = center, noise_kernel = kernel,
+                                    n_mc = 50, plot = False)
+    i = list(TIMES).index(t)
+    k, F = cum['spectra'][i]
+    var, kappa4 = cum['var1d'][i], cum['kappa4'][i]
+    var_true = usv.truth(np.array([t]))[0][0]
+
+    ok = F > 0
+    y = np.log(F[ok]/F[0])
+    shape = -var/2*k[ok]**2 + kappa4/24*k[ok]**4
+    c0 = np.mean(y - shape)                                          # intercept (ln N), the only free part left
+    kk = np.linspace(0, k.max(), 200)
+
+    fig, ax, own = new_axes(ax)
+    ax.plot(k[ok]**2, y, 'o', color = STYLE['Fourier']['color'], mfc = 'none', label = 'data')
+    ax.plot(kk**2, c0 - var/2*kk**2 + kappa4/24*kk**4, '-', color = 'k', lw = 1.2, label = r'fit up to $k^4$')
+    ax.plot(kk**2, c0 - var/2*kk**2, '--', color = '0.5', lw = 1.0, label = r'$k^2$ term: slope $=-\sigma^2/2$')
+    ax.set_xlabel(r'$k^2$ ($\mu$m$^{-2}$)')
+    ax.set_ylabel(r'$\ln[\tilde{I}(k)/\tilde{I}(0)]$')
+    ax.set_xlim(0, None)
+    headroom(ax, 0.72)
+    ax.text(0.97, 0.965, rf'$\sigma^2_{{fit}}$ = {var:.3f} $\mu$m$^2$' '\n'
+            rf'$\sigma^2_{{true}}$ = {var_true:.3f} $\mu$m$^2$',
+            transform = ax.transAxes, ha = 'right', va = 'top', fontsize = C_IN)
+    ax.legend(loc = 'lower left', frameon = False, handlelength = 1.6, borderaxespad = 0.4)
+    finish(fig, ax, f'{t:g} ns, SNR {snr:g}', layout = own)
+    return fig
+
+
+fig = plot_fourier_fit()
+save(fig, 'extra_fourier_fit')
+show(fig)
+
+# %% 11. Panel d: Fourier bias, fit up to k^4 (the method) vs up to k^6, pure diffusion, all delays
+LIME = '#9ACD32'
+K6_STYLE = {'Fourier': dict(color = STYLE['Fourier']['color'], mfc = STYLE['Fourier']['color'], ls = '-',
+                            label = r'up to $k^4$'),
+            'Fourier k6': dict(color = LIME, mfc = 'white', ls = '--', label = r'up to $k^6$')}
+
+
+def plot_fourier_bias(ax = None):
+    """Signed relative error of the Fourier variance, fit up to k^4 (green) and up to k^6 (lime): mean (the bias)
+    +- s.d. of the single kept estimates (all images and delays) per SNR. Legend: k^6 is not in panel b."""
+    r = runs[runs['method'].isin(K6_STYLE) & runs['kept']]
+    fig, ax, own = new_axes(ax)
+    for j, (m, st) in enumerate(K6_STYLE.items()):
+        g = (100*r[r['method'] == m]['rel_err']).groupby(r['level'])
+        x = g.mean().index.to_numpy(float)*1.04**(2*j - 1)
+        ax.errorbar(x, g.mean(), g.std(ddof = 1), color = st['color'], lw = 0.9, alpha = 0.8, ls = 'none',
+                    capsize = 0)
+        ax.plot(x, g.mean(), color = st['color'], ls = st['ls'], lw = 1.0, marker = 'o', mfc = st['mfc'],
+                mec = st['color'], mew = 1.0, label = st['label'])
+    ax.axhline(0, color = 'k', ls = ':', lw = 0.8, zorder = 0)
+    level_axis(ax, 'gaussian')
+    headroom(ax, 1 - HEAD_B)
+    ax.set_ylabel(r'$(\sigma^2_{fit} - \sigma^2_{true})\,/\,\sigma^2_{true}$ (%)')
+    finish(fig, ax, 'Fourier, mean $\\pm$ s.d.', legend = True, layout = own)
+    return fig
+
+
+fig = plot_fourier_bias()
+save(fig, 'd_fourier_bias')
+show(fig)
+for m in K6_STYLE:
+    d = usv.fit_d(runs[runs['method'] == m]).groupby('level')['D_fit']
+    print(f'{m:10s} D_fit (true 1): ' + '  '.join(f'SNR {lv:g}: {mu:.2f}+-{sd:.2f}'
+                                                 for lv, mu, sd in zip(d.mean().index, d.mean(), d.std())))
+
+
+# %% 12. Fourier variance vs true variance (pure diffusion, SNR 5.5): mean +- s.d. over the images, every delay
+def plot_sigma_fit_vs_true(level = SNR_FIXED, ax = None):
+    r = runs[(runs['method'] == 'Fourier') & runs['kept'] & np.isclose(runs['level'], level)]
+    g = r.groupby('time')
+    x, y, e = g['var1d_true'].first(), g['var1d'].mean(), g['var1d'].std(ddof = 1)
+    fig, ax, own = new_axes(ax)
+    lo, hi = min(x.min(), (y - e).min()) - 0.07, 1.08*max(x.max(), (y + e).max())     # room for the 0 ns label
+    ax.plot([lo, hi], [lo, hi], 'k--', lw = 1.0, zorder = 0, label = r'$\sigma^2_{fit} = \sigma^2_{true}$')
+    ax.errorbar(x, y, e, color = STYLE['Fourier']['color'], lw = 0.8, alpha = 0.6, ls = 'none', capsize = 0)
+    ax.plot(x, y, ls = 'none', marker = 'o', color = STYLE['Fourier']['color'], mec = 'white', mew = 0.5,
+            label = 'Fourier')
+    for t in (TIMES[0], TIMES[-1]):                                 # below right of the point, off the y = x line
+        ax.annotate(f'{t:g} ns', (x[t], y[t] - e[t]), xytext = (3, -3), textcoords = 'offset points',
+                    ha = 'left', va = 'top', fontsize = C_IN, color = '0.3')
+    ax.set_xlim(lo, hi)
+    ax.set_ylim(lo, hi)
+    headroom(ax, 1 - HEAD_B)
+    ax.set_xlabel(r'true $\sigma^2_{1D}$ ($\mu$m$^2$)')
+    ax.set_ylabel(r'fitted $\sigma^2_{1D}$ ($\mu$m$^2$)')
+    finish(fig, ax, f'SNR {level:g}', legend = True, layout = own)
+    return fig
+
+
+fig = plot_sigma_fit_vs_true()
+save(fig, 'f_sigma_fit_vs_true')
+show(fig)
+
+
+# %% 13. Trap-limited transport: methods (variance, error) and the normalised spatial modes of Sheehan & Tisdale
+if RERUN_TRAP or not os.path.exists(RUNS_TRAP_CSV):
+    t0 = time.time()
+    print(f'running the trap-limited sweep: {len(NOISE["gaussian"])*N_IMAGES} datasets ...')
+    usv.run_trap_sweep(NOISE['gaussian'], N_IMAGES, n_jobs = N_JOBS).to_csv(RUNS_TRAP_CSV, index = False)
+    print(f'done in {time.time() - t0:.0f} s')
+runs_trap = usv.add_columns(pd.read_csv(RUNS_TRAP_CSV))
+summary_trap = usv.summarise(runs_trap)
+
+
+def mark_trap(ax):
+    ax.axvline(usv.T_TRAP, color = '0.6', ls = ':', lw = 0.8, zorder = 0)
+
+
+fig = plot_variance_vs_delay('gaussian', SNR_FIXED, data = summary_trap)
+mark_trap(fig.axes[0])
+save(fig, 'extra_trap_variance_vs_time')
+show(fig)
+fig = plot_abs_error_vs_level('gaussian', data = runs_trap)
+save(fig, 'extra_trap_err_methods')
+show(fig)
+
+K_MODES = [0.5, 1.0, 1.5, 2.0]                     # 1/um
+MODE_SNRS = (None, 30, SNR_FIXED)                  # None = no noise
+
+
+def trap_modes(snr):
+    '''ln N(k, t) for K_MODES: no noise (one array) or the N_IMAGES datasets of the trap sweep at this SNR, each
+    about the contrast centre of its summed images, as for real data. Returns (n_images, n_t, n_k).'''
+    from utils.strobe_eval_v3 import contrast_center
+    if snr is None:
+        clean = {float(t): usv.make_signal(t, scenario = 'trap') for t in TIMES}
+        c = ((usv.SIZE - 1)/2 + usv.CENTER_OFFSET[0], (usv.SIZE - 1)/2 + usv.CENTER_OFFSET[1])
+        return np.log(usv.spatial_modes(clean, c, K_MODES))[None]
+    li = NOISE['gaussian'].index(snr)
+    out = []
+    for i in range(N_IMAGES):
+        merged, _ = usv.make_dataset('gaussian', snr, 200000 + 100*li + i, scenario = 'trap')
+        c, sign = contrast_center(np.mean([merged[t] for t in merged], 0))
+        with np.errstate(invalid = 'ignore', divide = 'ignore'):
+            out.append(np.log(usv.spatial_modes(merged, c, K_MODES, sign = sign)))
+    return np.array(out)
+
+
+def plot_trap_spatial_modes():
+    '''One column per noise level: ln N(k, t) (mean +- s.d. over the images) for each k; dashed = pure diffusion
+    with the same D, -k^2 D t (the trap scenario starts as a diffusing Gaussian).'''
+    cols = plt.get_cmap('Blues')(np.linspace(0.45, 0.95, len(K_MODES)))
+    fig, axs = plt.subplots(1, len(MODE_SNRS), figsize = (7.2, 2.7), sharey = True)
+    tt = np.linspace(0, TIMES[-1], 50)
+    for ax, snr in zip(axs, MODE_SNRS):
+        L = trap_modes(snr)
+        for j, (k, c) in enumerate(zip(K_MODES, cols)):
+            y = L[:, :, j]
+            mu = np.nanmean(y, 0)
+            if L.shape[0] > 1:
+                sd = np.nanstd(y, 0)
+                ax.fill_between(TIMES, mu - sd, mu + sd, color = c, alpha = 0.25, lw = 0)
+            ax.plot(TIMES, mu, '-o', color = c, ms = 3, lw = 1.0, label = rf'$k$ = {k:g} $\mu$m$^{{-1}}$')
+            ax.plot(tt, -k**2*(usv.D_CM2S/10)*tt, '--', color = c, lw = 0.8)
+        mark_trap(ax)
+        ax.set_xlabel('delay (ns)')
+        finish(fig, ax, 'no noise' if snr is None else f'SNR {snr:g}', layout = False)
+    axs[0].set_ylim(-1.0, 0.25)
+    axs[0].set_ylabel(r'$\ln N(k,t)$')
+    axs[0].legend(loc = 'lower left', frameon = False, handlelength = 1.4, labelspacing = 0.2)
+    fig.tight_layout(pad = 0.3, w_pad = 0.4)
+    return fig
+
+
+fig = plot_trap_spatial_modes()
+save(fig, 'extra_trap_spatial_modes')
+show(fig)
+
+
+# Panel e: Fourier k^4 vs the Sheehan & Tisdale Hankel fit (their toolkit, on the azimuthal average) at SNR 5.5
+if RERUN_TISDALE or not os.path.exists(TRAP_TISDALE_CSV):
+    t0 = time.time()
+    print(f'running their Hankel fit on the {N_IMAGES} trap datasets at SNR {SNR_FIXED:g} ...')
+    usv.run_trap_tisdale(SNR_FIXED, N_IMAGES, n_jobs = N_JOBS).to_csv(TRAP_TISDALE_CSV, index = False)
+    print(f'done in {time.time() - t0:.0f} s')
+trap_tisdale = pd.read_csv(TRAP_TISDALE_CSV)
+HANKEL_STYLE = dict(color = 'tab:purple', marker = 'D', label = 'Hankel fit (S&T)')
+
+
+def trap_dvar(level = SNR_FIXED):
+    """Change of the variance since the first delay, per image: ours (Fourier k^4, var(t) - var(t0)) and theirs (their
+    MSD). Same outlier rule for both: drop values further than N_MAD MADs from the median over the images.
+    Returns {name: (time, mean, sd)} and the true change."""
+    f = runs_trap[(runs_trap['method'] == 'Fourier') & np.isclose(runs_trap['level'], level)]
+    f = f.pivot(index = 'image', columns = 'time', values = 'var1d')
+    h = trap_tisdale[np.isclose(trap_tisdale['level'], level)].pivot(index = 'image', columns = 'time',
+                                                                       values = 'dvar_hankel')
+    out = {}
+    for name, d in (('Fourier', f.sub(f[TIMES[0]], axis = 0)), ('Hankel', h)):
+        med = d.median()
+        mad = (d - med).abs().median()
+        d = d.where((d - med).abs() <= usv.N_MAD*mad.replace(0, np.inf))
+        out[name] = (d.columns.to_numpy(float), d.mean().to_numpy(), d.std(ddof = 1).to_numpy())
+    v_true = usv.truth(TIMES, scenario = 'trap')[0]
+    return out, v_true - v_true[0]
+
+
+def plot_trap_tisdale(level = SNR_FIXED, ax = None):
+    dv, true = trap_dvar(level)
+    fig, ax, own = new_axes(ax)
+    for j, (name, st) in enumerate((('Fourier', dict(STYLE['Fourier'], label = r'Fourier, $k^4$')),
+                                    ('Hankel', HANKEL_STYLE))):
+        t, mu, sd = dv[name]
+        x = t + 0.02*(2*j - 1)
+        ax.errorbar(x, mu, sd, color = st['color'], lw = 0.8, alpha = 0.6, ls = 'none', capsize = 0)
+        ax.plot(x, mu, color = st['color'], lw = 1.0, alpha = 0.8)
+        ax.plot(x, mu, ls = 'none', marker = st['marker'], color = st['color'], mec = 'white', mew = 0.5,
+                label = st['label'])
+    ax.plot(TIMES, true, 'k--', lw = 1.2, label = 'true', zorder = 5)
+    ax.axvline(usv.T_TRAP, color = '0.5', ls = ':', lw = 0.9, zorder = 0)
+    ax.text(usv.T_TRAP - 0.04, 0.72, 'trapping', transform = ax.get_xaxis_transform(), ha = 'right', va = 'center',
+            rotation = 90, fontsize = C_IN, color = '0.4')
+    ax.axhline(0, color = '0.6', lw = 0.5, zorder = 0)
+    headroom(ax, 1 - HEAD_B)
+    ax.set_xlabel('delay (ns)')
+    ax.set_ylabel(r'$\sigma^2(t) - \sigma^2(0)$ ($\mu$m$^2$)')
+    finish(fig, ax, f'trap-limited, SNR {level:g}', layout = own)
+    ax.legend(loc = 'lower right', frameon = False, handlelength = 1.0, handletextpad = 0.3, labelspacing = 0.25,
+              borderaxespad = 0.3)                                  # the empty corner (top: title, data)
+    return fig
+
+
+fig = plot_trap_tisdale()
+save(fig, 'e_trap_variance')
+show(fig)
+for name, (t, mu, sd) in trap_dvar()[0].items():
+    print(f'{name:8s} dvar(1.8 ns) {mu[-1]:.3f}+-{sd[-1]:.3f}  (true {trap_dvar()[1][-1]:.3f}); '
+          f'dvar(1.0 ns) {mu[list(t).index(1.0)]:.3f}+-{sd[list(t).index(1.0)]:.3f} (true {trap_dvar()[1][10]:.3f})')
+
+# %% 14. Chapter figure: panels a-e in one 8 x 5 in figure (same drawing code as the standalone panels)
 def chapter_figure():
     W, H = 8, 5
     fig = plt.figure(figsize = (W, H))
@@ -525,8 +784,8 @@ def chapter_figure():
     cb.outline.set_linewidth(0.5)
     plot_variance_vs_delay('gaussian', SNR_FIXED, ax = ax_b)
     plot_abs_error_vs_level('gaussian', ax = ax_c)
-    plot_dbic_vs_level('gaussian', T_FIXED, ax = ax_d)
-    plot_error_vs_d(ax = ax_e)
+    plot_fourier_bias(ax = ax_d)
+    plot_trap_tisdale(ax = ax_e)
 
     for letter, ax in zip('abcde', (ax_a[0], ax_b, ax_c, ax_d, ax_e)):
         ax.text(0, 1.015, letter, transform = ax.transAxes, ha = 'left', va = 'bottom', fontsize = C_OUT + 1,
