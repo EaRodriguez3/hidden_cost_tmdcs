@@ -6,9 +6,15 @@ real MoS2 data 261130.
   signal, scenario 'diffusion' (main): the pointed 0 ns spot (generalised Gaussian A exp(-(r/alpha)^beta), beta 0.85,
           EK 3, var0 0.36 um^2) convolved with a Gaussian of variance 2Dt (true diffusion): var1d = var0 + 2Dt exactly,
           kappa4 constant, EK = 3 (var0/var1d)^2.
-  signal, scenario 'trap': Gaussian, diffusive (D) until T_TRAP; then the spread slows (D_TRAP_FRAC x D) and the
-          profile flattens, EK linear from 0 to EK_TRAP_END at the last delay (phenomenological trap-limited
-          transport, generalised Gaussian with imposed var1d and EK).
+  signal, scenario 'trap': saturable (shallow) traps, the model of Rodriguez et al. JPCL 2026 (17, 2479): free
+          excitons n (D_FREE, lifetime TAU_MOBILE) start from the same pointed spot (EK 3) and are captured at rate
+          LAMBDA_TRAP into traps of finite density C_TRAP (relative to the 0 ns peak of n); trapped excitons m move
+          with D_TRAPPED and decay with TAU_TRAPPED:
+              dn/dt = D_FREE lap n - n/TAU_MOBILE - LAMBDA_TRAP n (1 - m/C_TRAP)
+              dm/dt = D_TRAPPED lap m - m/TAU_TRAPPED + LAMBDA_TRAP n (1 - m/C_TRAP)
+          The traps fill at the centre first, so the trapped profile is flat-topped: EK 3 -> ~0 at 1 ns -> -0.5 at
+          1.8 ns, sublinear variance. Signal n + m (FFT split-step, TRAP_DT), peak A at 0 ns; it decays, so the SNR
+          (defined on the peak at TRAP_T_SNR = 0.5 ns) falls with delay; truth = moments of the noise-free frame.
   noise:  'gaussian'    uniform sigma, spatial autocorrelation of the real noise; level = peak SNR |A|/sigma
 
 Every (kind, level) has N_IMAGES independent noise realisations. The methods and the BIC are run on every image
@@ -36,9 +42,14 @@ A_PEAK = -4.9e-4                 # peak contrast, real value at 0 ns, constant a
 VAR0 = (10*0.06)**2              # um^2: sigma_1D = 10 px = 0.6 um at 0 ns (real: ~0.03 um^2, 3 px)
 D_CM2S = 1.0                     # cm^2/s -> var1d = VAR0 + 2 D t, D = 0.1 um^2/ns
 BETA0 = 0.85                     # 'diffusion': shape of the 0 ns spot (1D excess kurtosis 3)
-T_TRAP = 1.0                     # ns, 'trap': diffusive Gaussian until T_TRAP ...
-D_TRAP_FRAC = 0.25               # ... then var1d grows with D_TRAP_FRAC x D ...
-EK_TRAP_END = -0.6               # ... and EK falls linearly from 0 to EK_TRAP_END at the last delay
+D_FREE = 3.0                     # cm^2/s, 'trap': free excitons ...
+TAU_MOBILE = 1.5                 # ns, ... their lifetime ...
+LAMBDA_TRAP = 10.0               # 1/ns, ... trapping rate into empty traps ...
+C_TRAP = 0.01                    # ... trap density, relative to the 0 ns peak density of free excitons ...
+TAU_TRAPPED = 10.0               # ns, ... lifetime of the trapped excitons ...
+D_TRAPPED = 0.01                 # cm^2/s, ... which still move a little
+TRAP_DT = 0.005                  # ns, split-step
+TRAP_T_SNR = 0.5                 # ns, 'trap': the SNR is defined on the peak at this delay (the 0 ns cusp decays fast)
 SCENARIOS = ('diffusion', 'trap')
 TIMES = np.array([0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.2, 1.4, 1.6, 1.8])   # ns, real grid
 SIGMA_REAL = 8.9e-5              # noise std of the real data (same at every delay and pixel)
@@ -50,6 +61,7 @@ NOISE_KERNEL_REAL = np.array([[ 0.016,  0.012, 0.010,  0.019,  0.006],
                               [ 0.006,  0.019, 0.010,  0.012,  0.016]])
 
 SNR_FIXED = 5.5                  # real peak SNR at 0 ns
+TRAP_SNR = 10                    # peak SNR at TRAP_T_SNR of the trap test (panel e, spatial modes)
 
 METHODS = ['Fourier', 'azimuthal', '2D moments']
 LABEL = {'Fourier': 'Fourier', 'azimuthal': 'Azimuthal', '2D moments': '2D moments'}
@@ -83,16 +95,15 @@ def gen_gauss(r_um, var1d, beta):
 def truth(t, d_cm2s = D_CM2S, scenario = 'diffusion'):
     '''(var1d, ek1d, beta) of the signal at delay t (ns) for diffusivity d_cm2s. 'diffusion': exact moments of the
     convolved spot (beta = the generalised Gaussian with the same EK, for reference only: the profile is not one).
-    'trap': the imposed values.'''
+    'trap': moments of the noise-free simulated frame (linear interpolation between steps of TRAP_DT).'''
     t = np.asarray(t, float)
     d_um = d_cm2s/10
     if scenario == 'diffusion':
         var1d = VAR0 + 2*d_um*t
         ek = ek_of_beta(BETA0)*(VAR0/var1d)**2
     elif scenario == 'trap':
-        late = np.clip(t - T_TRAP, 0, None)
-        var1d = VAR0 + 2*d_um*np.minimum(t, T_TRAP) + 2*D_TRAP_FRAC*d_um*late
-        ek = EK_TRAP_END*late/(TIMES[-1] - T_TRAP)
+        tt, var_t, ek_t = trap_simulation()[1:]
+        var1d, ek = np.interp(t, tt, var_t), np.interp(t, tt, ek_t)
     else:
         raise ValueError(scenario)
     beta = np.vectorize(beta_of_ek)(ek)
@@ -112,6 +123,47 @@ def r_grid(center = None, size = SIZE):
     yy, xx = np.indices((size, size))
     cy, cx = center if center is not None else ((size - 1)/2 + CENTER_OFFSET[0], (size - 1)/2 + CENTER_OFFSET[1])
     return np.hypot(yy - cy, xx - cx)*PX_UM
+
+
+_TRAP_CACHE = {}
+
+
+def trap_simulation(size = SIZE):
+    """Saturable-trap scenario (module docstring), split-step on the frame: diffusion of n and m in Fourier space,
+    then trapping and decay. Returns ({t: frame}, times, var1d, ek1d): frames at TIMES rescaled so that the 0 ns peak
+    is A, and the 1D (marginal) moments of n + m about the true centre at every step."""
+    if size not in _TRAP_CACHE:
+        r = r_grid(size = size)
+        n = gen_gauss(r, VAR0, BETA0)
+        m = np.zeros_like(n)
+        k = 2*np.pi*np.fft.fftfreq(size, d = PX_UM)
+        K2 = k[:, None]**2 + k[None, :]**2
+        pn, pm = np.exp(-K2*D_FREE/10*TRAP_DT), np.exp(-K2*D_TRAPPED/10*TRAP_DT)
+        n_steps = int(round(TIMES[-1]/TRAP_DT))
+        frames, tt, var_t, ek_t = {}, [], [], []
+        for i in range(n_steps + 1):
+            t = i*TRAP_DT
+            p = n + m
+            m2, m4 = (p*r**2).sum()/p.sum(), (p*r**4).sum()/p.sum()
+            tt.append(t); var_t.append(m2/2); ek_t.append(1.5*m4/m2**2 - 3)
+            j = np.flatnonzero(np.isclose(TIMES, t, atol = TRAP_DT/2))
+            if j.size:
+                frames[float(TIMES[j[0]])] = p.copy()
+            n = np.real(np.fft.ifft2(np.fft.fft2(n)*pn))
+            m = np.real(np.fft.ifft2(np.fft.fft2(m)*pm))
+            cap = LAMBDA_TRAP*n*np.clip(1 - m/C_TRAP, 0, None)*TRAP_DT
+            n, m = (n - cap)*np.exp(-TRAP_DT/TAU_MOBILE), (m + cap)*np.exp(-TRAP_DT/TAU_TRAPPED)
+        peak0 = frames[float(TIMES[0])].max()
+        frames = {t: A_PEAK*f/peak0 for t, f in frames.items()}
+        _TRAP_CACHE[size] = (frames, np.array(tt), np.array(var_t), np.array(ek_t))
+    return _TRAP_CACHE[size]
+
+
+def trap_modes_true(k_values):
+    """Normalised spatial modes N(k, t) of the noise-free trap frames at TIMES (about the true centre).
+    Returns (n_t, n_k)."""
+    c = ((SIZE - 1)/2 + CENTER_OFFSET[0], (SIZE - 1)/2 + CENTER_OFFSET[1])
+    return spatial_modes(trap_simulation()[0], c, k_values)
 
 
 _DIFFUSION_CACHE = {}
@@ -137,8 +189,9 @@ def diffusion_frames(d_cm2s = D_CM2S, size = SIZE):
 def make_signal(t, d_cm2s = D_CM2S, size = SIZE, scenario = 'diffusion'):
     if scenario == 'diffusion':
         return diffusion_frames(d_cm2s, size)[float(t)].copy()
-    var1d, _, beta = truth(t, d_cm2s, scenario)
-    return A_PEAK*gen_gauss(r_grid(size = size), var1d, beta)
+    if scenario == 'trap':                                 # its own D_FREE (d_cm2s unused)
+        return trap_simulation(size)[0][float(t)].copy()
+    raise ValueError(scenario)
 
 
 # ---------------------------------------------------------------- noise
@@ -176,8 +229,11 @@ def make_dataset(kind, level, seed, d_cm2s = D_CM2S, scenario = 'diffusion'):
     rng = np.random.default_rng(seed)
     if kind != 'gaussian':
         raise ValueError(kind)
-    sigma = sigma_of_snr(level)
     size = frame_size(d_cm2s)
+    if scenario == 'trap':                                 # SNR on the peak at TRAP_T_SNR
+        sigma = np.abs(make_signal(TRAP_T_SNR, d_cm2s, size, scenario)).max()/level
+    else:
+        sigma = sigma_of_snr(level)
     H = H_REAL if size == SIZE else filter_from_kernel(NOISE_KERNEL_REAL, (size, size))
     merged = {}
     for t in TIMES:
@@ -435,7 +491,7 @@ def fit_d(runs):
 
 
 def summarise(runs):
-    '''Per (kind, level, time, method): mean / s.e. / median of var1d and dBIC over the kept images (valid, within
+    '''Per (kind, level, time, method): mean / s.e. / s.d. / median of var1d and dBIC over the kept images (valid, within
     N_MAD MADs), fractions valid, dropped and failed.'''
     rows = []
     for (kind, level, t, m), g in runs.groupby(['kind', 'level', 'time', 'method']):
@@ -449,6 +505,7 @@ def summarise(runs):
                      'dropped': g['dropped'].mean(),
                      'var1d_mean': v.mean() if v.size else np.nan,
                      'var1d_se': v.std(ddof = 1)/np.sqrt(v.size) if v.size > 1 else np.nan,
+                     'var1d_sd': v.std(ddof = 1) if v.size > 1 else np.nan,
                      'var1d_median': np.median(v) if v.size else np.nan,
                      'dBIC_mean': d.mean() if d.size else np.nan,
                      'dBIC_se': d.std(ddof = 1)/np.sqrt(d.size) if d.size > 1 else np.nan,

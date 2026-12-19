@@ -6,3 +6,4 @@
 
 # working plans (kept locally, not in the repository)
 PLAN_*.md
+tests/*.ipynb

@@ -44,7 +44,7 @@ HERE = os.path.dirname(os.path.abspath(__file__)) if '__file__' in globals() els
 ROOT = os.path.dirname(HERE) if os.path.basename(HERE) == 'tests' else HERE
 sys.path.insert(0, ROOT)
 import utils.utils_synthetic_variances as usv
-from utils.utils_synthetic_variances import METHODS, LABEL, SHORT, STYLE, TIMES, SNR_FIXED
+from utils.utils_synthetic_variances import METHODS, LABEL, SHORT, STYLE, TIMES, SNR_FIXED, TRAP_SNR
 
 OUT_DIR = os.path.join(ROOT, 'data', 'synthetic_test')
 os.makedirs(OUT_DIR, exist_ok = True)
@@ -244,14 +244,14 @@ save(fig, 'a_synthetic_image')
 show(fig)
 
 
-# %% 3. Methods vs delay at fixed noise: variance (mean +- s.e. over the images) + true
+# %% 3. Methods vs delay at fixed noise: variance (mean +- s.d. over the images) + true
 def plot_variance_vs_delay(kind, level, ax = None, data = None):
     data = summary if data is None else data
     s = data[(data['kind'] == kind) & np.isclose(data['level'], level)]
     fig, ax, own = new_axes(ax)
     for j, m in enumerate(METHODS):
         g = s[s['method'] == m].sort_values('time')
-        plot_series(ax, offset(g['time'].to_numpy(), j, 'time'), g['var1d_mean'], g['var1d_se'], m)
+        plot_series(ax, offset(g['time'].to_numpy(), j, 'time'), g['var1d_mean'], g['var1d_sd'], m)
     tr = s[s['method'] == 'truth'].sort_values('time')
     ax.plot(tr['time'], tr['var1d_true'], 'k--', lw = 1.2, label = 'true', zorder = 5)
     ax.axhline(0, color = '0.6', lw = 0.5, zorder = 0)
@@ -637,11 +637,19 @@ runs_trap = usv.add_columns(pd.read_csv(RUNS_TRAP_CSV))
 summary_trap = usv.summarise(runs_trap)
 
 
+_tt = np.linspace(TIMES[0], TIMES[-1], 1801)
+T_PEAK = _tt[np.argmax(usv.truth(_tt, scenario = 'trap')[0])]     # delay of the largest true variance (~0.74 ns)
+
+
 def mark_trap(ax):
-    ax.axvline(usv.T_TRAP, color = '0.6', ls = ':', lw = 0.8, zorder = 0)
+    '''Delay where the true variance peaks: after it the mobile species has decayed and the profile contracts
+    (nothing if the peak is beyond the last delay).'''
+    if T_PEAK >= TIMES[-1]:
+        return
+    ax.axvline(T_PEAK, color = '0.6', ls = ':', lw = 0.8, zorder = 0)
 
 
-fig = plot_variance_vs_delay('gaussian', SNR_FIXED, data = summary_trap)
+fig = plot_variance_vs_delay('gaussian', TRAP_SNR, data = summary_trap)
 mark_trap(fig.axes[0])
 save(fig, 'extra_trap_variance_vs_time')
 show(fig)
@@ -650,7 +658,7 @@ save(fig, 'extra_trap_err_methods')
 show(fig)
 
 K_MODES = [0.5, 1.0, 1.5, 2.0]                     # 1/um
-MODE_SNRS = (None, 30, SNR_FIXED)                  # None = no noise
+MODE_SNRS = (None, 30, TRAP_SNR)                  # None = no noise
 
 
 def trap_modes(snr):
@@ -672,11 +680,11 @@ def trap_modes(snr):
 
 
 def plot_trap_spatial_modes():
-    '''One column per noise level: ln N(k, t) (mean +- s.d. over the images) for each k; dashed = pure diffusion
-    with the same D, -k^2 D t (the trap scenario starts as a diffusing Gaussian).'''
+    '''One column per noise level: ln N(k, t) (mean +- s.d. over the images) for each k; dashed = the exact modes of
+    the saturable-trap model.'''
     cols = plt.get_cmap('Blues')(np.linspace(0.45, 0.95, len(K_MODES)))
     fig, axs = plt.subplots(1, len(MODE_SNRS), figsize = (7.2, 2.7), sharey = True)
-    tt = np.linspace(0, TIMES[-1], 50)
+    modes_true = usv.trap_modes_true(K_MODES)
     for ax, snr in zip(axs, MODE_SNRS):
         L = trap_modes(snr)
         for j, (k, c) in enumerate(zip(K_MODES, cols)):
@@ -686,11 +694,10 @@ def plot_trap_spatial_modes():
                 sd = np.nanstd(y, 0)
                 ax.fill_between(TIMES, mu - sd, mu + sd, color = c, alpha = 0.25, lw = 0)
             ax.plot(TIMES, mu, '-o', color = c, ms = 3, lw = 1.0, label = rf'$k$ = {k:g} $\mu$m$^{{-1}}$')
-            ax.plot(tt, -k**2*(usv.D_CM2S/10)*tt, '--', color = c, lw = 0.8)
+            ax.plot(TIMES, np.log(modes_true[:, j]), '--', color = c, lw = 0.8)
         mark_trap(ax)
         ax.set_xlabel('delay (ns)')
-        finish(fig, ax, 'no noise' if snr is None else f'SNR {snr:g}', layout = False)
-    axs[0].set_ylim(-1.0, 0.25)
+        finish(fig, ax, 'no noise' if snr is None else f'SNR {snr:g} at 0.5 ns', layout = False)
     axs[0].set_ylabel(r'$\ln N(k,t)$')
     axs[0].legend(loc = 'lower left', frameon = False, handlelength = 1.4, labelspacing = 0.2)
     fig.tight_layout(pad = 0.3, w_pad = 0.4)
@@ -702,17 +709,17 @@ save(fig, 'extra_trap_spatial_modes')
 show(fig)
 
 
-# Panel e: Fourier k^4 vs the Sheehan & Tisdale Hankel fit (their toolkit, on the azimuthal average) at SNR 5.5
+# Panel e: Fourier k^4 vs the Sheehan & Tisdale Hankel fit (their toolkit, on the azimuthal average) at TRAP_SNR
 if RERUN_TISDALE or not os.path.exists(TRAP_TISDALE_CSV):
     t0 = time.time()
-    print(f'running their Hankel fit on the {N_IMAGES} trap datasets at SNR {SNR_FIXED:g} ...')
-    usv.run_trap_tisdale(SNR_FIXED, N_IMAGES, n_jobs = N_JOBS).to_csv(TRAP_TISDALE_CSV, index = False)
+    print(f'running their Hankel fit on the {N_IMAGES} trap datasets at SNR {TRAP_SNR:g} ...')
+    usv.run_trap_tisdale(TRAP_SNR, N_IMAGES, n_jobs = N_JOBS).to_csv(TRAP_TISDALE_CSV, index = False)
     print(f'done in {time.time() - t0:.0f} s')
 trap_tisdale = pd.read_csv(TRAP_TISDALE_CSV)
 HANKEL_STYLE = dict(color = 'tab:purple', marker = 'D', label = 'Hankel fit (S&T)')
 
 
-def trap_dvar(level = SNR_FIXED):
+def trap_dvar(level = TRAP_SNR):
     """Change of the variance since the first delay, per image: ours (Fourier k^4, var(t) - var(t0)) and theirs (their
     MSD). Same outlier rule for both: drop values further than N_MAD MADs from the median over the images.
     Returns {name: (time, mean, sd)} and the true change."""
@@ -730,7 +737,7 @@ def trap_dvar(level = SNR_FIXED):
     return out, v_true - v_true[0]
 
 
-def plot_trap_tisdale(level = SNR_FIXED, ax = None):
+def plot_trap_tisdale(level = TRAP_SNR, ax = None):
     dv, true = trap_dvar(level)
     fig, ax, own = new_axes(ax)
     for j, (name, st) in enumerate((('Fourier', dict(STYLE['Fourier'], label = r'Fourier, $k^4$')),
@@ -742,14 +749,15 @@ def plot_trap_tisdale(level = SNR_FIXED, ax = None):
         ax.plot(x, mu, ls = 'none', marker = st['marker'], color = st['color'], mec = 'white', mew = 0.5,
                 label = st['label'])
     ax.plot(TIMES, true, 'k--', lw = 1.2, label = 'true', zorder = 5)
-    ax.axvline(usv.T_TRAP, color = '0.5', ls = ':', lw = 0.9, zorder = 0)
-    ax.text(usv.T_TRAP - 0.04, 0.72, 'trapping', transform = ax.get_xaxis_transform(), ha = 'right', va = 'center',
-            rotation = 90, fontsize = C_IN, color = '0.4')
+    if T_PEAK < TIMES[-1]:
+        ax.axvline(T_PEAK, color = '0.5', ls = ':', lw = 0.9, zorder = 0)
+        ax.text(T_PEAK - 0.04, 0.72, r'max $\sigma^2_{true}$', transform = ax.get_xaxis_transform(), ha = 'right',
+                va = 'center', rotation = 90, fontsize = C_IN, color = '0.4')
     ax.axhline(0, color = '0.6', lw = 0.5, zorder = 0)
     headroom(ax, 1 - HEAD_B)
     ax.set_xlabel('delay (ns)')
     ax.set_ylabel(r'$\sigma^2(t) - \sigma^2(0)$ ($\mu$m$^2$)')
-    finish(fig, ax, f'trap-limited, SNR {level:g}', layout = own)
+    finish(fig, ax, f'saturable traps, SNR {level:g} at 0.5 ns', layout = own)
     ax.legend(loc = 'lower right', frameon = False, handlelength = 1.0, handletextpad = 0.3, labelspacing = 0.25,
               borderaxespad = 0.3)                                  # the empty corner (top: title, data)
     return fig
